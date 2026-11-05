@@ -56,6 +56,8 @@ download:
     # 方式1: 只使用 join URL (推荐，系统会自动解析频道ID)
     - join: "https://t.me/channelname"
       fromMessageID: 1
+      # Optional: override the channel-title folder name for this channel.
+      # dir: "custom-folder"
       # Per-channel required-name filter. Overrides download.requireNameContains when non-empty.
       # requireNameContains:
       #   - keyword

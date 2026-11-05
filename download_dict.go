@@ -39,7 +39,7 @@ func (infos *Infos) downloadMessage(ctx context.Context, sourceClient *telegram.
 }
 
 func (infos *Infos) downloadMessageToFile(ctx context.Context, sourceClient *telegram.Client, downloadClient *telegram.Client, outputRoot string, sourceMsg telegram.NewMessage, downloadMsg telegram.NewMessage, accountName string, cache *mediaResolveCache, task DownloadChannel) (*downloadResult, error) {
-	targetInfo, err := infos.resolveMediaTarget(ctx, sourceClient, outputRoot, sourceMsg, cache)
+	targetInfo, err := infos.resolveMediaTarget(ctx, sourceClient, outputRoot, sourceMsg, cache, task)
 	if err != nil {
 		return nil, err
 	}

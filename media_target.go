@@ -93,7 +93,7 @@ func buildMediaTargetPath(outputRoot, channelName string, msgTime time.Time, fil
 	return filepath.Join(outputRoot, channelName, fmt.Sprintf("%04d_%02d", msgTime.Year(), msgTime.Month()), fileName)
 }
 
-func (infos *Infos) resolveMediaTarget(ctx context.Context, sourceClient *telegram.Client, outputRoot string, sourceMsg telegram.NewMessage, cache *mediaResolveCache) (mediaTargetInfo, error) {
+func (infos *Infos) resolveMediaTarget(ctx context.Context, sourceClient *telegram.Client, outputRoot string, sourceMsg telegram.NewMessage, cache *mediaResolveCache, task DownloadChannel) (mediaTargetInfo, error) {
 	info := mediaTargetInfo{}
 
 	msgTime := time.Now()
@@ -116,6 +116,10 @@ func (infos *Infos) resolveMediaTarget(ctx context.Context, sourceClient *telegr
 	channelName := strings.TrimSpace(sourceMsg.Channel.Title)
 	if channelName == "" {
 		channelName = strconv.FormatInt(sourceMsg.ChatID(), 10)
+	}
+	channelDir := channelName
+	if dir := strings.TrimSpace(task.Dir); dir != "" {
+		channelDir = dir
 	}
 
 	content := strings.TrimSpace(rawText)
@@ -142,7 +146,7 @@ func (infos *Infos) resolveMediaTarget(ctx context.Context, sourceClient *telegr
 	info.HasContent = hasContent
 	info.Ext = ext
 	info.FileName = fileName
-	info.FinalPath = buildMediaTargetPath(outputRoot, channelName, msgTime, fileName)
+	info.FinalPath = buildMediaTargetPath(outputRoot, channelDir, msgTime, fileName)
 	return info, nil
 }
 

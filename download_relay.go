@@ -311,7 +311,7 @@ func (infos *Infos) downloadMessageViaRelay(ctx context.Context, userClient *tel
 		}
 	}
 
-	targetInfo, err := infos.resolveMediaTarget(ctx, userClient, outputRoot, refreshedMsg, cache)
+	targetInfo, err := infos.resolveMediaTarget(ctx, userClient, outputRoot, refreshedMsg, cache, task)
 	if err != nil {
 		return nil, err
 	}

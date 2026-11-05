@@ -2,8 +2,8 @@ package main
 
 import (
 	"fmt"
-	"log"           // 用于日志记录
-	"os"            // 用于文件操作
+	"log" // 用于日志记录
+	"os"  // 用于文件操作
 	"strconv"
 	"strings"
 
@@ -145,6 +145,7 @@ type DownloadChannel struct {
 	FromMessageID       int32    `yaml:"fromMessageID"`
 	User                string   `yaml:"user,omitempty"`
 	Join                string   `yaml:"join,omitempty"`
+	Dir                 string   `yaml:"dir,omitempty"`
 	Types               []string `yaml:"types,omitempty"`
 	RequireNameContains []string `yaml:"requireNameContains,omitempty"`
 	MaxSize             int64    `yaml:"maxSize,omitempty"`
@@ -290,6 +291,7 @@ type downloadChannelRaw struct {
 	FromMessageID       any      `yaml:"fromMessageID"`
 	User                string   `yaml:"user,omitempty"`
 	Join                string   `yaml:"join,omitempty"`
+	Dir                 string   `yaml:"dir,omitempty"`
 	Types               []string `yaml:"types,omitempty"`
 	RequireNameContains []string `yaml:"requireNameContains,omitempty"`
 	MaxSize             any      `yaml:"maxSize,omitempty"`
@@ -319,6 +321,7 @@ func (ch *DownloadChannel) UnmarshalYAML(value *yaml.Node) error {
 	ch.FromMessageID = fromID
 	ch.User = strings.TrimSpace(raw.User)
 	ch.Join = strings.TrimSpace(raw.Join)
+	ch.Dir = strings.TrimSpace(raw.Dir)
 	ch.Types = raw.Types
 	ch.RequireNameContains = raw.RequireNameContains
 	ch.MaxSize = maxSize

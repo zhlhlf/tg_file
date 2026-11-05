@@ -187,6 +187,7 @@ download:
   channels:
     - join: "https://t.me/channelname"
       fromMessageID: 1
+      dir: "custom-folder"
       requireNameContains:
         - "关键词A"
       maxSize: 1GB
@@ -225,6 +226,7 @@ download:
 
 - `id`：频道 ID，可选；如果只写 `join`，程序会尝试自动解析
 - `join`：频道用户名链接或邀请链接
+- `dir`：该频道的下载文件夹名；配置后替代频道标题作为一级目录名，留空时继续使用频道标题
 - `fromMessageID`：从哪条消息开始下载
 - `user`：指定使用某个 UserBot；为空时自动选择
 - `types`：该频道自己的媒体类型过滤，会覆盖 `globalTypes`
@@ -271,7 +273,7 @@ downloads/
 
 规则：
 
-- 按频道名建立目录；
+- 默认按频道名建立目录；频道配置了 `dir` 时，使用 `dir` 作为目录名；
 - 按消息时间建立 `YYYY_MM` 目录；
 - 文件名以消息 ID 开头；
 - 有 caption 时会加入文件名；
