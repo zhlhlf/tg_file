@@ -23,6 +23,18 @@ jobs:
           goos: windows
           goarch: amd64
           binary_name: tgfilebot-windows-amd64.exe
+        - os: ubuntu-latest
+          goos: linux
+          goarch: arm64
+          binary_name: tgfilebot-linux-arm64
+        - os: macos-latest
+          goos: darwin
+          goarch: amd64
+          binary_name: tgfilebot-darwin-amd64
+        - os: macos-latest
+          goos: darwin
+          goarch: arm64
+          binary_name: tgfilebot-darwin-arm64
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -72,6 +84,9 @@ jobs:
         name: ${{ steps.short_sha.outputs.sha }}
         files: |
           release-assets/**/tgfilebot-linux-amd64
+          release-assets/**/tgfilebot-linux-arm64
+          release-assets/**/tgfilebot-darwin-amd64
+          release-assets/**/tgfilebot-darwin-arm64
           release-assets/**/tgfilebot-windows-amd64.exe
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
