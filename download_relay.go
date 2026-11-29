@@ -280,6 +280,39 @@ func (infos *Infos) ensureUserBotAlive(ctx context.Context, userClient *telegram
 	return nil
 }
 
+func (infos *Infos) refreshMessageMedia(client *telegram.Client, msg telegram.NewMessage, label string, keepAlive func() error) (telegram.NewMessage, error) {
+	if client == nil {
+		return msg, fmt.Errorf("刷新消息失败: client 为空")
+	}
+	fetch := func() ([]telegram.NewMessage, error) {
+		var peer any = msg.ChatID()
+		if msg.Message != nil && msg.Message.PeerID != nil {
+			peer = msg.Message.PeerID
+		}
+		return client.GetMessages(peer, &telegram.SearchOption{IDs: []int32{msg.ID}})
+	}
+	msgs, err := fetch()
+	if err != nil && keepAlive != nil {
+		log.Printf("刷新消息失败，尝试保活 %s: cid=%d mid=%d err=%v", label, msg.ChatID(), msg.ID, err)
+		if keepAliveErr := keepAlive(); keepAliveErr != nil {
+			return msg, fmt.Errorf("刷新消息失败且保活失败: %w (keepalive: %v)", err, keepAliveErr)
+		}
+		msgs, err = fetch()
+	}
+	if err != nil {
+		return msg, fmt.Errorf("刷新消息失败: %w", err)
+	}
+	if len(msgs) == 0 {
+		return msg, fmt.Errorf("刷新消息为空: cid=%d mid=%d", msg.ChatID(), msg.ID)
+	}
+	refreshed := msgs[0]
+	if !refreshed.IsMedia() || refreshed.Media() == nil {
+		return msg, fmt.Errorf("刷新后的消息不包含媒体: cid=%d mid=%d", msg.ChatID(), msg.ID)
+	}
+	refreshed.Client = client
+	return refreshed, nil
+}
+
 func (infos *Infos) downloadMessageViaRelay(ctx context.Context, userClient *telegram.Client, outputRoot string, sourceMsg telegram.NewMessage, userAccount string, counter *uint64, cache *mediaResolveCache, task DownloadChannel) (*downloadResult, error) {
 	relayBot, relayLabel, relayBotID, relayTarget, err := infos.pickRelayBot(counter)
 	if err != nil {
@@ -290,24 +323,15 @@ func (infos *Infos) downloadMessageViaRelay(ctx context.Context, userClient *tel
 	}
 
 	refreshedMsg := sourceMsg
+	refreshSource := func() (telegram.NewMessage, error) {
+		return infos.refreshMessageMedia(userClient, sourceMsg, userAccount, func() error {
+			return infos.ensureUserBotAlive(ctx, userClient, userAccount)
+		})
+	}
 	if sourceMsg.File == nil {
-		refreshedMessages, refreshErr := userClient.GetMessages(sourceMsg.ChatID(), &telegram.SearchOption{IDs: []int32{sourceMsg.ID}})
-		if refreshErr != nil {
-			log.Printf("源消息缺少文件信息，刷新失败，尝试保活 UserBot: cid: %d mid: %d user: %s err: %v", sourceMsg.ChatID(), sourceMsg.ID, userAccount, refreshErr)
-			if keepAliveErr := infos.ensureUserBotAlive(ctx, userClient, userAccount); keepAliveErr != nil {
-				return nil, fmt.Errorf("刷新源消息失败且 UserBot 保活失败: cid=%d mid=%d user=%s err=%v keepalive=%w", sourceMsg.ChatID(), sourceMsg.ID, userAccount, refreshErr, keepAliveErr)
-			}
-			refreshedMessages, refreshErr = userClient.GetMessages(sourceMsg.ChatID(), &telegram.SearchOption{IDs: []int32{sourceMsg.ID}})
-			if refreshErr != nil {
-				return nil, fmt.Errorf("刷新源消息失败: cid=%d mid=%d err=%w", sourceMsg.ChatID(), sourceMsg.ID, refreshErr)
-			}
-		}
-		if len(refreshedMessages) == 0 {
-			return nil, fmt.Errorf("刷新源消息为空: cid=%d mid=%d", sourceMsg.ChatID(), sourceMsg.ID)
-		}
-		refreshedMsg = refreshedMessages[0]
-		if !refreshedMsg.IsMedia() || refreshedMsg.Media() == nil {
-			return nil, fmt.Errorf("刷新后的源消息不包含媒体: cid=%d mid=%d", refreshedMsg.ChatID(), refreshedMsg.ID)
+		refreshedMsg, err = refreshSource()
+		if err != nil {
+			return nil, fmt.Errorf("刷新源消息失败: cid=%d mid=%d user=%s: %w", sourceMsg.ChatID(), sourceMsg.ID, userAccount, err)
 		}
 	}
 
@@ -334,20 +358,29 @@ func (infos *Infos) downloadMessageViaRelay(ctx context.Context, userClient *tel
 	}
 
 	captionKey := relayCaptionKey(refreshedMsg.ChatID(), refreshedMsg.ID)
-	var relaySent *telegram.NewMessage
-	err = infos.withRelayForwardLock(func() error {
-		var sendErr error
-		relaySent, sendErr = userClient.SendMedia(forwardTarget, refreshedMsg.Media(), &telegram.MediaOptions{Caption: captionKey})
-		if sendErr != nil {
-			return fmt.Errorf("发送媒体到 Bot 私聊失败: bot=%s target=%v err=%w", relayLabel, forwardTarget, sendErr)
+	sendMedia := func(msg telegram.NewMessage) (*telegram.NewMessage, error) {
+		var sent *telegram.NewMessage
+		sendErr := infos.withRelayForwardLock(func() error {
+			var err error
+			sent, err = userClient.SendMedia(forwardTarget, msg.Media(), &telegram.MediaOptions{Caption: captionKey})
+			return err
+		})
+		return sent, sendErr
+	}
+	relaySent, sendErr := sendMedia(refreshedMsg)
+	if sendErr != nil && telegram.MatchError(sendErr, "FILE_REFERENCE") {
+		log.Printf("发送媒体时文件引用已过期，刷新源消息后重试: cid=%d mid=%d user=%s bot=%s err=%v", sourceMsg.ChatID(), sourceMsg.ID, userAccount, relayLabel, sendErr)
+		refreshedMsg, err = refreshSource()
+		if err != nil {
+			return nil, fmt.Errorf("文件引用过期后刷新源消息失败: cid=%d mid=%d user=%s sendErr=%v: %w", sourceMsg.ChatID(), sourceMsg.ID, userAccount, sendErr, err)
 		}
-		if relaySent == nil || relaySent.Message == nil {
-			return fmt.Errorf("发送媒体到 Bot 私聊后返回消息为空: bot=%s target=%v", relayLabel, forwardTarget)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		relaySent, sendErr = sendMedia(refreshedMsg)
+	}
+	if sendErr != nil {
+		return nil, fmt.Errorf("发送媒体到 Bot 私聊失败: bot=%s target=%v err=%w", relayLabel, forwardTarget, sendErr)
+	}
+	if relaySent == nil || relaySent.Message == nil {
+		return nil, fmt.Errorf("发送媒体到 Bot 私聊后返回消息为空: bot=%s target=%v", relayLabel, forwardTarget)
 	}
 	debugf("Send返回媒体状态: bot: %s mid: %d isMedia: %v fileNil: %v mediaType: %T", relayLabel, relaySent.ID, relaySent.IsMedia(), relaySent.File == nil, relaySent.Media())
 

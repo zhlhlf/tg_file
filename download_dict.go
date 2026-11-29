@@ -101,8 +101,16 @@ func (infos *Infos) downloadMessageToFile(ctx context.Context, sourceClient *tel
 		workers = 1
 	}
 	if downloadMsg.File == nil || downloadMsg.Media() == nil {
-		return nil, fmt.Errorf("下载消息缺少文件信息: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d", sourceMsg.ChatID(), sourceMsg.ID, downloadMsg.ChatID(), downloadMsg.ID)
+		refreshed, refreshErr := infos.refreshMessageMedia(downloadClient, downloadMsg, accountName, func() error {
+			return infos.ensureUserBotAlive(ctx, downloadClient, accountName)
+		})
+		if refreshErr != nil {
+			return nil, fmt.Errorf("下载消息缺少文件信息: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d: %w", sourceMsg.ChatID(), sourceMsg.ID, downloadMsg.ChatID(), downloadMsg.ID, refreshErr)
+		}
+		downloadMsg = refreshed
 	}
+	sourceCid, sourceMid := sourceMsg.ChatID(), sourceMsg.ID
+	downloadCid, downloadMid := downloadMsg.ChatID(), downloadMsg.ID
 	botCaption := strings.TrimSpace(extractMessageContent(downloadMsg))
 	botLabel := strings.TrimSpace(accountName)
 	if parts := strings.Split(botLabel, "->"); len(parts) > 1 {
@@ -156,26 +164,41 @@ func (infos *Infos) downloadMessageToFile(ctx context.Context, sourceClient *tel
 					continue
 				}
 				if noSizeChangeAbort.CompareAndSwap(false, true) {
-					warnf("下载停滞，20秒内文件大小无变化，取消本次下载: bot: %s cap: %q size: %d sourceCid: %d sourceMid: %d downloadCid: %d downloadMid: %d", botLabel, botCaption, currentSize, sourceMsg.ChatID(), sourceMsg.ID, downloadMsg.ChatID(), downloadMsg.ID)
+					warnf("下载停滞，20秒内文件大小无变化，取消本次下载: bot: %s cap: %q size: %d sourceCid: %d sourceMid: %d downloadCid: %d downloadMid: %d", botLabel, botCaption, currentSize, sourceCid, sourceMid, downloadCid, downloadMid)
 					cancel()
 				}
 				return
 			}
 		}
 	}()
-	_, err = downloadClient.DownloadMedia(downloadMsg.Media(), &telegram.DownloadOptions{
+	downloadOpts := &telegram.DownloadOptions{
 		FileName:         tmpPath,
 		Threads:          workers,
 		Ctx:              fileCtx,
 		ProgressCallback: progressCallback,
 		ProgressInterval: 1,
-	})
+	}
+	_, err = downloadClient.DownloadMedia(downloadMsg.Media(), downloadOpts)
+	if err != nil && telegram.MatchError(err, "FILE_REFERENCE") {
+		log.Printf("下载媒体时文件引用已过期，刷新消息后重试: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d bot=%s err=%v", sourceCid, sourceMid, downloadCid, downloadMid, botLabel, err)
+		if rmErr := os.Remove(tmpPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			log.Printf("重试下载前删除临时文件失败: %v", rmErr)
+		}
+		refreshed, refreshErr := infos.refreshMessageMedia(downloadClient, downloadMsg, accountName, func() error {
+			return infos.ensureUserBotAlive(ctx, downloadClient, accountName)
+		})
+		if refreshErr != nil {
+			return nil, fmt.Errorf("文件引用过期后刷新下载消息失败: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d downloadErr=%v: %w", sourceCid, sourceMid, downloadCid, downloadMid, err, refreshErr)
+		}
+		downloadMsg = refreshed
+		_, err = downloadClient.DownloadMedia(downloadMsg.Media(), downloadOpts)
+	}
 	close(watchdogDone)
 	if err != nil {
 		if noSizeChangeAbort.Load() {
-			return nil, fmt.Errorf("下载停滞: 20秒内文件大小无变化，交由上层重试: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d", sourceMsg.ChatID(), sourceMsg.ID, downloadMsg.ChatID(), downloadMsg.ID)
+			return nil, fmt.Errorf("下载停滞: 20秒内文件大小无变化，交由上层重试: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d", sourceCid, sourceMid, downloadCid, downloadMid)
 		}
-		return nil, fmt.Errorf("下载失败: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d: %w", sourceMsg.ChatID(), sourceMsg.ID, downloadMsg.ChatID(), downloadMsg.ID, err)
+		return nil, fmt.Errorf("下载失败: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d: %w", sourceCid, sourceMid, downloadCid, downloadMid, err)
 	}
 
 	dir := filepath.Dir(targetInfo.FinalPath)

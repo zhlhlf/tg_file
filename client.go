@@ -1229,7 +1229,7 @@ func botConf(cate string) (conf telegram.ClientConfig) {
 			SystemVersion: "Android 14",
 			AppVersion:    "10.14.3",
 		},
-		FloodHandler: func(err error) bool {
+		FloodHandler: func(_ context.Context, err error) bool {
 			wait := 3
 			matches := infos.Rex.FindStringSubmatch(err.Error())
 			if len(matches) > 1 {

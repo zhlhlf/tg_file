@@ -300,11 +300,14 @@ func extractBotUsernamesFromMarkup(msg telegram.NewMessage) []string {
 			continue
 		}
 		for _, button := range row.Buttons {
-			callback, ok := button.(*telegram.KeyboardButtonCallback)
+			if button == nil {
+				continue
+			}
+			callback, ok := button.Type.(*telegram.InlineButtonTypeCallback)
 			if !ok || callback == nil {
 				continue
 			}
-			text := strings.TrimSpace(callback.Text)
+			text := strings.TrimSpace(button.Text)
 			if !strings.HasPrefix(text, "@") {
 				continue
 			}
@@ -332,11 +335,14 @@ func extractBotFatherNextPageButton(msg telegram.NewMessage) ([]byte, string, bo
 			continue
 		}
 		for _, button := range row.Buttons {
-			callback, ok := button.(*telegram.KeyboardButtonCallback)
+			if button == nil {
+				continue
+			}
+			callback, ok := button.Type.(*telegram.InlineButtonTypeCallback)
 			if !ok || callback == nil {
 				continue
 			}
-			text := strings.TrimSpace(callback.Text)
+			text := strings.TrimSpace(button.Text)
 			lower := strings.ToLower(text)
 			if strings.Contains(lower, "next") || strings.Contains(text, "下一页") || strings.Contains(text, "下页") || strings.Contains(text, "»") || strings.Contains(text, "›") || strings.Contains(text, "➡") || strings.Contains(text, "→") {
 				data := append([]byte(nil), callback.Data...)
@@ -364,11 +370,14 @@ func botFatherMarkupSignature(msg telegram.NewMessage) string {
 		}
 		b.WriteByte('|')
 		for _, button := range row.Buttons {
-			callback, ok := button.(*telegram.KeyboardButtonCallback)
+			if button == nil {
+				continue
+			}
+			callback, ok := button.Type.(*telegram.InlineButtonTypeCallback)
 			if !ok || callback == nil {
 				continue
 			}
-			b.WriteString(strings.TrimSpace(callback.Text))
+			b.WriteString(strings.TrimSpace(button.Text))
 			b.WriteByte(':')
 			b.WriteString(string(callback.Data))
 			b.WriteByte(',')
