@@ -457,11 +457,12 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 	}
 
 	type downloadJob struct {
-		msg     telegram.NewMessage
-		client  *telegram.Client
-		account string
-		cache   *mediaResolveCache
-		task    DownloadChannel
+		msg         telegram.NewMessage
+		client      *telegram.Client
+		fetchClient *telegram.Client
+		account     string
+		cache       *mediaResolveCache
+		task        DownloadChannel
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -679,7 +680,7 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 				wgFiles.Add(1)
 				queuedJobs.Add(1)
 
-				job := downloadJob{msg: msg, client: fileClient, account: fileAccount, cache: messageCache, task: task}
+				job := downloadJob{msg: msg, client: fileClient, fetchClient: client, account: fileAccount, cache: messageCache, task: task}
 				select {
 				case <-ctx.Done():
 					queuedJobs.Add(-1)
@@ -787,6 +788,17 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 							closeJobs()
 						}
 						continue
+					}
+					if job.fetchClient != nil && job.client != job.fetchClient && job.msg.ID != 0 {
+						refreshed, refreshErr := infos.refreshMessageMedia(job.client, job.msg, job.account, func() error {
+							return infos.ensureUserBotAlive(ctx, job.client, job.account)
+						})
+						if refreshErr != nil {
+							debugf("下载账号与拉取账号不同，预刷新消息失败: cid: %d mid: %d user: %s err: %v", task.ID, job.msg.ID, job.account, refreshErr)
+						} else {
+							job.msg = refreshed
+							debugf("下载账号与拉取账号不同，已按下载账号刷新消息: cid: %d mid: %d user: %s", task.ID, job.msg.ID, job.account)
+						}
 					}
 
 					var jobErr error
