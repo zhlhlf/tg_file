@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/amarnathcjd/gogram/telegram"
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 func (infos *Infos) clientNameForTask(task DownloadChannel) (string, *telegram.Client) {
@@ -130,7 +133,41 @@ func (infos *Infos) loginViaTerminal(client *telegram.Client, account UserBot) e
 		phone = "+" + phone
 	}
 	log.Printf("UserBot[%s] 未登录，开始终端登录流程: %s", account.Name, phone)
-	_, err := client.Login(phone, &telegram.LoginOptions{
+	sent, err := client.AuthSendCode(phone, client.AppID(), client.AppHash(), &telegram.CodeSettings{
+		AllowAppHash:  true,
+		CurrentNumber: true,
+	})
+	if err != nil {
+		return fmt.Errorf("发送验证码失败: %w", err)
+	}
+
+	codeHash := ""
+	switch resp := sent.(type) {
+	case *telegram.AuthSentCodeSuccess:
+		log.Printf("UserBot[%s] 使用 future auth token 直接登录成功", account.Name)
+		if saveErr := client.SaveSession(true); saveErr != nil {
+			log.Printf("UserBot[%s] 保存 session 失败: %v", account.Name, saveErr)
+		}
+		return nil
+	case *telegram.AuthSentCodePaymentRequired:
+		return fmt.Errorf("Telegram 要求先购买 Premium 才能向 %s 发送验证码: store=%s currency=%s amount=%d support=%s",
+			phone, resp.StoreProduct, resp.Currency, resp.Amount, resp.SupportEmailAddress)
+	case *telegram.AuthSentCodeObj:
+		codeHash = resp.PhoneCodeHash
+		log.Printf("UserBot[%s] 验证码投递方式: %s (type=%T)", account.Name, describeSentCodeType(resp.Type), resp.Type)
+		if next := describeNextCodeType(resp.NextType); next != "" {
+			log.Printf("UserBot[%s] 下一次可用投递方式: %s (timeout: %ds)", account.Name, next, resp.Timeout)
+		}
+		fmt.Println(sentCodeHint(resp.Type, phone))
+	default:
+		return fmt.Errorf("无法识别的验证码发送结果: %T", sent)
+	}
+	if codeHash == "" {
+		return errors.New("未获取到 phone_code_hash，无法继续登录")
+	}
+
+	opts := &telegram.LoginOptions{
+		CodeHash: codeHash,
 		CodeCallback: func() (string, error) {
 			fmt.Printf("请输入 UserBot[%s] 的验证码: ", account.Name)
 			code, readErr := reader.ReadString('\n')
@@ -165,11 +202,277 @@ func (infos *Infos) loginViaTerminal(client *telegram.Client, account UserBot) e
 			return pass, nil
 		},
 		MaxRetries: 3,
-	})
+	}
+	auth, err := telegram.CodeAuthAttempt(client, phone, opts, opts.MaxRetries)
 	if err != nil {
 		return err
 	}
+	if saveErr := client.SaveSession(true); saveErr != nil {
+		log.Printf("UserBot[%s] 保存 session 失败: %v", account.Name, saveErr)
+	}
+	switch auth.(type) {
+	case *telegram.AuthAuthorizationObj:
+		return nil
+	case *telegram.AuthAuthorizationSignUpRequired:
+		return errors.New("该手机号尚未注册 Telegram，请先在官方 App 注册")
+	default:
+		return fmt.Errorf("登录返回异常: %T", auth)
+	}
+}
+
+func (infos *Infos) loginViaQR(client *telegram.Client, account UserBot) error {
+	reader := bufio.NewReader(os.Stdin)
+	passwordCallback := func() (string, error) {
+		if account.Password != "" {
+			return account.Password, nil
+		}
+		fmt.Printf("请输入 UserBot[%s] 的 2FA 密码: ", account.Name)
+		pass, readErr := reader.ReadString('\n')
+		if readErr != nil {
+			return "", readErr
+		}
+		pass = strings.TrimSpace(pass)
+		if pass == "" {
+			return "", errors.New("2FA 密码为空")
+		}
+		return pass, nil
+	}
+
+	qr, err := client.QRLogin(telegram.QrOptions{
+		PasswordCallback: passwordCallback,
+		OnWrongPassword: func(attempt, maxRetries int) bool {
+			fmt.Printf("2FA 密码错误 (%d/%d)，请重试\n", attempt, maxRetries)
+			return true
+		},
+		Timeout:    120,
+		MaxRetries: 3,
+	})
+	if err != nil {
+		return fmt.Errorf("生成登录二维码失败: %w", err)
+	}
+	if authorized, _ := client.IsAuthorized(); authorized {
+		if saveErr := client.SaveSession(true); saveErr != nil {
+			log.Printf("UserBot[%s] 保存 session 失败: %v", account.Name, saveErr)
+		}
+		log.Printf("UserBot[%s] 已通过二维码授权", account.Name)
+		return nil
+	}
+
+	sessionsDir := filepath.Join(infos.FilesPath, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0755); err != nil {
+		return fmt.Errorf("创建 sessions 目录失败: %w", err)
+	}
+	qrPath := filepath.Join(sessionsDir, fmt.Sprintf("%s_qr.png", sanitizeSessionName(account.Name)))
+	done := make(chan struct{})
+	defer close(done)
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		select {
+		case <-sigCh:
+			_ = os.Remove(qrPath)
+			os.Exit(1)
+		case <-done:
+		}
+	}()
+	defer func() {
+		if rmErr := os.Remove(qrPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			log.Printf("UserBot[%s] 删除二维码图片失败: %v", account.Name, rmErr)
+		}
+	}()
+
+	for attempt := 1; attempt <= 5; attempt++ {
+		png, err := qr.ExportAsPng()
+		if err != nil {
+			return fmt.Errorf("导出二维码 PNG 失败: %w", err)
+		}
+		if err := os.WriteFile(qrPath, png, 0644); err != nil {
+			return fmt.Errorf("写入二维码 PNG 失败: %w", err)
+		}
+		log.Printf("UserBot[%s] 请使用手机 Telegram 扫描二维码登录", account.Name)
+		fmt.Printf("二维码图片: %s\n", qrPath)
+		fmt.Printf("二维码链接: %s\n", qr.Url())
+		if stdoutIsTerminal() {
+			fmt.Println("请直接扫描下面的二维码：")
+			if qrErr := printQRToTerminal(qr.Url()); qrErr != nil {
+				log.Printf("UserBot[%s] 终端二维码渲染失败: %v，请扫描图片 %s", account.Name, qrErr, qrPath)
+			}
+		} else {
+			fmt.Println("当前输出不是终端，请打开二维码图片扫描。")
+		}
+		fmt.Printf("等待扫码 (第 %d/5 次, 超时 120 秒)...\n", attempt)
+
+		err = qr.WaitLogin()
+		if err == nil {
+			if saveErr := client.SaveSession(true); saveErr != nil {
+				log.Printf("UserBot[%s] 保存 session 失败: %v", account.Name, saveErr)
+			}
+			log.Printf("UserBot[%s] 扫码登录成功", account.Name)
+			return nil
+		}
+		lowerErr := strings.ToLower(err.Error())
+		if strings.Contains(lowerErr, "scanning again") || strings.Contains(lowerErr, "timeout") || qr.IsExpired() {
+			if attempt == 5 {
+				return fmt.Errorf("二维码登录超时: %w", err)
+			}
+			log.Printf("UserBot[%s] 二维码已失效/需要重新扫描，正在刷新", account.Name)
+			if renewErr := qr.Renew(); renewErr != nil {
+				return fmt.Errorf("刷新二维码失败: %w", renewErr)
+			}
+			continue
+		}
+		return fmt.Errorf("二维码登录失败: %w", err)
+	}
+	return errors.New("二维码登录失败")
+}
+
+func stdoutIsTerminal() bool {
+	info, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
+func printQRToTerminal(content string) error {
+	text, err := renderQRToTerminal(content)
+	if err != nil {
+		return err
+	}
+	fmt.Print(text)
 	return nil
+}
+
+func renderQRToTerminal(content string) (string, error) {
+	q, err := qrcode.New(content, qrcode.Low)
+	if err != nil {
+		return "", err
+	}
+	q.DisableBorder = true
+	bitmap := q.Bitmap()
+	if len(bitmap) == 0 || len(bitmap[0]) == 0 {
+		return "", errors.New("二维码矩阵为空")
+	}
+
+	const quietZone = 4
+	rows := len(bitmap) + quietZone*2
+	cols := len(bitmap[0]) + quietZone*2
+	module := func(row, col int) bool {
+		row -= quietZone
+		col -= quietZone
+		if row < 0 || col < 0 || row >= len(bitmap) || col >= len(bitmap[row]) {
+			return false
+		}
+		return bitmap[row][col]
+	}
+
+	var out strings.Builder
+	for row := 0; row < rows; row += 2 {
+		var line strings.Builder
+		var lastTop, lastBottom bool
+		colorSet := false
+		for col := 0; col < cols; col++ {
+			top := module(row, col)
+			bottom := false
+			if row+1 < rows {
+				bottom = module(row+1, col)
+			}
+			if !colorSet || top != lastTop || bottom != lastBottom {
+				line.WriteString(qrCellColor(top, bottom))
+				lastTop, lastBottom = top, bottom
+				colorSet = true
+			}
+			line.WriteString("▀")
+		}
+		line.WriteString("\x1b[0m\n")
+		out.WriteString(line.String())
+	}
+	return out.String(), nil
+}
+
+func qrCellColor(topDark, bottomDark bool) string {
+	switch {
+	case topDark && bottomDark:
+		return "\x1b[30;40m"
+	case topDark:
+		return "\x1b[30;107m"
+	case bottomDark:
+		return "\x1b[97;40m"
+	default:
+		return "\x1b[97;107m"
+	}
+}
+
+func describeSentCodeType(codeType telegram.AuthSentCodeType) string {
+	switch t := codeType.(type) {
+	case *telegram.AuthSentCodeTypeApp:
+		return fmt.Sprintf("Telegram 会话内(App，验证码长度 %d)", t.Length)
+	case *telegram.AuthSentCodeTypeSms:
+		return fmt.Sprintf("短信 SMS(长度 %d)", t.Length)
+	case *telegram.AuthSentCodeTypeSmsWord:
+		return fmt.Sprintf("短信 SMS 单词(开头 %q)", t.Beginning)
+	case *telegram.AuthSentCodeTypeSmsPhrase:
+		return fmt.Sprintf("短信 SMS 短语(开头 %q)", t.Beginning)
+	case *telegram.AuthSentCodeTypeCall:
+		return fmt.Sprintf("语音电话 Call(长度 %d)", t.Length)
+	case *telegram.AuthSentCodeTypeFlashCall:
+		return fmt.Sprintf("闪信 FlashCall(pattern %s)", t.Pattern)
+	case *telegram.AuthSentCodeTypeMissedCall:
+		return fmt.Sprintf("未接来电 MissedCall(prefix %s，长度 %d)", t.Prefix, t.Length)
+	case *telegram.AuthSentCodeTypeEmailCode:
+		return fmt.Sprintf("登录邮箱(%s，长度 %d)", t.EmailPattern, t.Length)
+	case *telegram.AuthSentCodeTypeFirebaseSms:
+		return fmt.Sprintf("Firebase SMS(长度 %d)", t.Length)
+	case *telegram.AuthSentCodeTypeFragmentSms:
+		return fmt.Sprintf("Fragment SMS(url %s，长度 %d)", t.URL, t.Length)
+	case *telegram.AuthSentCodeTypeSetUpEmailRequired:
+		return "需要先设置登录邮箱"
+	default:
+		return fmt.Sprintf("%T", codeType)
+	}
+}
+
+func describeNextCodeType(codeType telegram.AuthCodeType) string {
+	switch codeType {
+	case telegram.AuthCodeTypeSms:
+		return "短信 SMS"
+	case telegram.AuthCodeTypeCall:
+		return "语音电话 Call"
+	case telegram.AuthCodeTypeFlashCall:
+		return "闪信 FlashCall"
+	case telegram.AuthCodeTypeMissedCall:
+		return "未接来电 MissedCall"
+	case telegram.AuthCodeTypeFragmentSms:
+		return "Fragment SMS"
+	default:
+		return ""
+	}
+}
+
+func sentCodeHint(codeType telegram.AuthSentCodeType, phone string) string {
+	switch codeType.(type) {
+	case *telegram.AuthSentCodeTypeApp:
+		return "验证码已发送到该账号已登录的 Telegram 会话，请在 Telegram 官方服务号 “Telegram” 的聊天中查看（不是短信）。"
+	case *telegram.AuthSentCodeTypeSms, *telegram.AuthSentCodeTypeSmsWord, *telegram.AuthSentCodeTypeSmsPhrase:
+		return fmt.Sprintf("验证码已通过短信发送到 %s，请查收短信。", phone)
+	case *telegram.AuthSentCodeTypeCall:
+		return fmt.Sprintf("Telegram 将通过语音电话播报验证码，请接听 %s 的来电。", phone)
+	case *telegram.AuthSentCodeTypeFlashCall:
+		return "Telegram 将使用闪信电话发送验证码，请留意来电号码。"
+	case *telegram.AuthSentCodeTypeMissedCall:
+		return "Telegram 将使用未接来电发送验证码，请留意来电号码的后几位。"
+	case *telegram.AuthSentCodeTypeEmailCode:
+		return "验证码已发送到该账号配置的登录邮箱，请查收邮件。"
+	case *telegram.AuthSentCodeTypeFirebaseSms:
+		return "验证码需要 Firebase SMS 接收，第三方客户端可能无法收到，建议使用官方 App 或二维码登录。"
+	case *telegram.AuthSentCodeTypeFragmentSms:
+		return "验证码需要通过 Fragment 获取，请按 Telegram 提示打开 Fragment 页面查看。"
+	case *telegram.AuthSentCodeTypeSetUpEmailRequired:
+		return "该账号需要先设置登录邮箱，第三方客户端无法继续。"
+	default:
+		return "请根据 Telegram 的提示获取验证码。"
+	}
 }
 
 func (infos *Infos) initUserClientsForDownloadOnly() error {
@@ -221,7 +524,15 @@ func (infos *Infos) initUserClientsForDownloadOnly() error {
 		me, meErr := client.GetMe()
 		if meErr != nil {
 			if strings.Contains(strings.ToUpper(meErr.Error()), "AUTH_KEY_UNREGISTERED") {
-				if err = infos.loginViaTerminal(client, account); err != nil {
+				loginMode := infos.Conf.EffectiveLoginMode(account)
+				log.Printf("UserBot[%s] 未登录，登录方式: %s", account.Name, loginMode)
+				switch loginMode {
+				case loginModePhone:
+					err = infos.loginViaTerminal(client, account)
+				default:
+					err = infos.loginViaQR(client, account)
+				}
+				if err != nil {
 					results[idx] = userStartupResult{account: account, err: fmt.Errorf("UserBot[%s] 登录失败: %w", account.Name, err)}
 					continue
 				}

@@ -7,12 +7,14 @@ botTokens:
 debug: false
 workers: 1
 adminIDs: []
+loginMode: qr
 whiteIDs: []
 userBots:
   - phone: "+8613800000000"
     # password: "2FA密码(可选)"
     # userID: 123456789
     # dc: 4
+    # loginMode: phone  # 单个账号覆盖全局登录方式
   - phone: "+8613900000000"
     # password: "2FA密码(可选)"
 download:

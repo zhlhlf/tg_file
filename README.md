@@ -131,6 +131,7 @@ debug: false
 workers: 1
 adminIDs: []
 whiteIDs: []
+loginMode: qr
 ```
 
 字段说明：
@@ -143,15 +144,18 @@ whiteIDs: []
 - `workers`：默认下载线程数
 - `adminIDs`：管理员 ID 列表
 - `whiteIDs`：允许使用 Bot 的白名单 ID 列表
+- `loginMode`：UserBot 登录方式，`qr`（默认，扫码登录）或 `phone`（手机号验证码登录）
 
 ### UserBot 配置
 
 ```yaml
+loginMode: qr
 userBots:
   - phone: "+8613800000000"
     password: "2FA密码，可选"
     userID: 123456789
     dc: 4
+    # loginMode: phone   # 单个账号覆盖全局登录方式
   - phone: "+8613900000000"
 ```
 
@@ -162,6 +166,9 @@ userBots:
 - `password` 是 Telegram 二步验证密码，可选。
 - `userID` 可用于校验登录账号是否正确。
 - `dc` 可指定该账号连接的数据中心。
+- `loginMode` 可写在顶层或单个账号下，单个账号优先；默认 `qr`。
+- `qr` 模式会在终端用 ANSI 背景色打印黑块白底二维码（带白色静区，不依赖块字符字体），并保存 PNG 到 `files/sessions/<账号>_qr.png`，适合无法接收 SMS 验证码的账号；登录流程结束（成功、超时或失败）后会自动删除该 PNG，终端不支持 ANSI 颜色时请在等待期间直接扫 PNG。
+- `phone` 模式使用原来的手机号验证码登录。
 
 ### 下载配置
 
@@ -353,7 +360,8 @@ go build -buildvcs=false -trimpath -ldflags "-s -w" -o dist/tgfilebot-linux-amd6
 
 ## 运行提示
 
-- 首次登录 UserBot 可能需要输入验证码或 2FA 密码。
+- 默认使用扫码登录；首次登录需要扫描终端二维码或 PNG 文件中的二维码，2FA 账号还需要输入密码。
+- 如果配置 `loginMode: phone`，则改回手机号验证码登录。
 - session 文件保存在 `files/sessions/`，请妥善保管。
 - `botTokens`、手机号、session 都是敏感信息，不建议提交到公开仓库。
 - 下载并发不宜过高，过高可能触发 Telegram 限流或导致下载变慢。

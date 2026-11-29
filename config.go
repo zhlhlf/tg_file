@@ -12,26 +12,33 @@ import (
 
 // Conf 结构体定义了程序运行所需的各项配置参数
 // 通过 yaml 标签与配置文件进行映射
+const (
+	loginModeQR    = "qr"
+	loginModePhone = "phone"
+)
+
 type Conf struct {
-	AppHash   string    `yaml:"hash"`               // Telegram API Hash, 从 my.telegram.org 获取
-	BotTokens []string  `yaml:"botTokens"`          // Telegram Bot Token 列表, 用于交互和管理
-	Proxy     string    `yaml:"proxy,omitempty"`    // 代理服务器地址, 用于连接 Telegram
-	Debug     bool      `yaml:"debug,omitempty"`    // 是否启用调试日志
-	DC        int       `yaml:"dc,omitempty"`       // 指定连接的 Telegram 数据中心 (Data Center) ID
-	Workers   int       `yaml:"workers,omitempty"`  // 文件下载/串流时的并发协程数
-	AppID     int32     `yaml:"id"`                 // Telegram API ID, 从 my.telegram.org 获取
-	AdminIDs  []int64   `yaml:"adminIDs,omitempty"` // 管理员 ID 列表, 拥有管理权限
-	WhiteIDs  []int64   `yaml:"whiteIDs,omitempty"` // 白名单 ID 列表, 允许使用部分功能
-	UserBots  []UserBot `yaml:"userBots,omitempty"` // 多 UserBot 账号配置
-	Download  Download  `yaml:"download,omitempty"` // 自动下载任务配置
+	AppHash   string    `yaml:"hash"`                // Telegram API Hash, 从 my.telegram.org 获取
+	BotTokens []string  `yaml:"botTokens"`           // Telegram Bot Token 列表, 用于交互和管理
+	Proxy     string    `yaml:"proxy,omitempty"`     // 代理服务器地址, 用于连接 Telegram
+	Debug     bool      `yaml:"debug,omitempty"`     // 是否启用调试日志
+	DC        int       `yaml:"dc,omitempty"`        // 指定连接的 Telegram 数据中心 (Data Center) ID
+	Workers   int       `yaml:"workers,omitempty"`   // 文件下载/串流时的并发协程数
+	AppID     int32     `yaml:"id"`                  // Telegram API ID, 从 my.telegram.org 获取
+	AdminIDs  []int64   `yaml:"adminIDs,omitempty"`  // 管理员 ID 列表, 拥有管理权限
+	WhiteIDs  []int64   `yaml:"whiteIDs,omitempty"`  // 白名单 ID 列表, 允许使用部分功能
+	LoginMode string    `yaml:"loginMode,omitempty"` // 登录方式: qr|phone, 默认 qr
+	UserBots  []UserBot `yaml:"userBots,omitempty"`  // 多 UserBot 账号配置
+	Download  Download  `yaml:"download,omitempty"`  // 自动下载任务配置
 }
 
 type UserBot struct {
-	Name     string `yaml:"-"`
-	Phone    string `yaml:"phone,omitempty"`
-	Password string `yaml:"password,omitempty"`
-	UserID   int64  `yaml:"userID,omitempty"`
-	DC       int    `yaml:"dc,omitempty"`
+	Name      string `yaml:"-"`
+	Phone     string `yaml:"phone,omitempty"`
+	Password  string `yaml:"password,omitempty"`
+	UserID    int64  `yaml:"userID,omitempty"`
+	DC        int    `yaml:"dc,omitempty"`
+	LoginMode string `yaml:"loginMode,omitempty"` // 覆盖全局登录方式: qr|phone
 }
 
 type Download struct {
@@ -162,15 +169,17 @@ type confRaw struct {
 	AppID     any          `yaml:"id"`
 	AdminIDs  []any        `yaml:"adminIDs,omitempty"`
 	WhiteIDs  []any        `yaml:"whiteIDs,omitempty"`
+	LoginMode string       `yaml:"loginMode,omitempty"`
 	UserBots  []userBotRaw `yaml:"userBots,omitempty"`
 	Download  Download     `yaml:"download,omitempty"`
 }
 
 type userBotRaw struct {
-	Phone    string `yaml:"phone,omitempty"`
-	Password string `yaml:"password,omitempty"`
-	UserID   any    `yaml:"userID,omitempty"`
-	DC       any    `yaml:"dc,omitempty"`
+	Phone     string `yaml:"phone,omitempty"`
+	Password  string `yaml:"password,omitempty"`
+	UserID    any    `yaml:"userID,omitempty"`
+	DC        any    `yaml:"dc,omitempty"`
+	LoginMode string `yaml:"loginMode,omitempty"`
 }
 
 func (conf *Conf) UnmarshalYAML(value *yaml.Node) error {
@@ -199,6 +208,10 @@ func (conf *Conf) UnmarshalYAML(value *yaml.Node) error {
 	if err != nil {
 		return err
 	}
+	loginMode, err := normalizeLoginMode(raw.LoginMode, "loginMode")
+	if err != nil {
+		return err
+	}
 	userBots, err := parseUserBots(raw.UserBots)
 	if err != nil {
 		return err
@@ -218,6 +231,7 @@ func (conf *Conf) UnmarshalYAML(value *yaml.Node) error {
 		AppID:     appID,
 		AdminIDs:  adminIDs,
 		WhiteIDs:  whiteIDs,
+		LoginMode: loginMode,
 		UserBots:  userBots,
 		Download:  raw.Download,
 	}
@@ -343,15 +357,44 @@ func parseUserBots(raws []userBotRaw) ([]UserBot, error) {
 		if err != nil {
 			return nil, err
 		}
+		loginMode, err := normalizeLoginMode(raw.LoginMode, fmt.Sprintf("userBots[%d].loginMode", idx))
+		if err != nil {
+			return nil, err
+		}
 		bots = append(bots, UserBot{
-			Name:     fmt.Sprintf("user%d", idx+1),
-			Phone:    strings.TrimSpace(raw.Phone),
-			Password: raw.Password,
-			UserID:   uid,
-			DC:       dc,
+			Name:      fmt.Sprintf("user%d", idx+1),
+			Phone:     strings.TrimSpace(raw.Phone),
+			Password:  raw.Password,
+			UserID:    uid,
+			DC:        dc,
+			LoginMode: loginMode,
 		})
 	}
 	return bots, nil
+}
+
+func normalizeLoginMode(value, field string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	switch value {
+	case "":
+		return "", nil
+	case loginModeQR, "qrcode", "scan":
+		return loginModeQR, nil
+	case loginModePhone:
+		return loginModePhone, nil
+	default:
+		return "", fmt.Errorf("字段 %s 值 %q 不支持，需为 qr 或 phone", field, value)
+	}
+}
+
+func (conf *Conf) EffectiveLoginMode(account UserBot) string {
+	if mode := strings.ToLower(strings.TrimSpace(account.LoginMode)); mode != "" {
+		return mode
+	}
+	if mode := strings.ToLower(strings.TrimSpace(conf.LoginMode)); mode != "" {
+		return mode
+	}
+	return loginModeQR
 }
 
 func (conf *Conf) EffectiveUserBots() []UserBot {
