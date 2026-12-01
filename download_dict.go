@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -18,6 +19,19 @@ import (
 type downloadResult struct {
 	FinalPath string
 	Handled   bool
+}
+
+var errFileReferenceExpired = errors.New("文件引用已失效")
+
+func markFileReferenceExpired(err error) error {
+	if err == nil {
+		return errFileReferenceExpired
+	}
+	return fmt.Errorf("%w: %v", errFileReferenceExpired, err)
+}
+
+func isFileReferenceExpiredError(err error) bool {
+	return errors.Is(err, errFileReferenceExpired) || telegram.MatchError(err, "FILE_REFERENCE")
 }
 
 func (infos *Infos) getLatestMessageID(client *telegram.Client, cid int64) (int32, error) {
@@ -182,19 +196,9 @@ func (infos *Infos) downloadMessageToFile(ctx context.Context, sourceClient *tel
 	}
 	_, err = downloadClient.DownloadMedia(downloadMsg.Media(), downloadOpts)
 	if err != nil && telegram.MatchError(err, "FILE_REFERENCE") {
-		log.Printf("下载媒体时文件引用已过期，刷新消息后重试: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d bot=%s err=%v", sourceCid, sourceMid, downloadCid, downloadMid, botLabel, err)
-		if rmErr := os.Remove(tmpPath); rmErr != nil && !os.IsNotExist(rmErr) {
-			log.Printf("重试下载前删除临时文件失败: %v", rmErr)
-		}
-		refreshed, refreshErr := infos.refreshMessageMedia(downloadClient, downloadMsg, accountName, func() error {
-			return infos.ensureUserBotAlive(ctx, downloadClient, accountName)
-		})
-		if refreshErr != nil {
-			return nil, fmt.Errorf("文件引用过期后刷新下载消息失败: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d downloadErr=%v: %w", sourceCid, sourceMid, downloadCid, downloadMid, err, refreshErr)
-		}
-		downloadMsg = refreshed
-		_, err = downloadClient.DownloadMedia(downloadMsg.Media(), downloadOpts)
+		return nil, markFileReferenceExpired(fmt.Errorf("下载媒体时文件引用失效: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d bot=%s: %w", sourceCid, sourceMid, downloadCid, downloadMid, botLabel, err))
 	}
+
 	close(watchdogDone)
 	if err != nil {
 		if noSizeChangeAbort.Load() {

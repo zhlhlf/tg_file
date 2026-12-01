@@ -403,6 +403,39 @@ func (infos *Infos) clientForTask(task DownloadChannel) *telegram.Client {
 	return nil
 }
 
+type downloadBatchState struct {
+	mu              sync.Mutex
+	msgIDs          []int32
+	failedFrom      int32
+	refreshSignaled bool
+	pending         sync.WaitGroup
+}
+
+func (batch *downloadBatchState) markFailed(msgID int32) bool {
+	if batch == nil {
+		return false
+	}
+	batch.mu.Lock()
+	defer batch.mu.Unlock()
+	if msgID > 0 && (batch.failedFrom == 0 || msgID < batch.failedFrom) {
+		batch.failedFrom = msgID
+	}
+	if batch.refreshSignaled {
+		return false
+	}
+	batch.refreshSignaled = true
+	return true
+}
+
+func (batch *downloadBatchState) failedFromID() int32 {
+	if batch == nil {
+		return 0
+	}
+	batch.mu.Lock()
+	defer batch.mu.Unlock()
+	return batch.failedFrom
+}
+
 func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.Client, outputRoot string, task DownloadChannel, sem chan struct{}, wgFiles *sync.WaitGroup, accountName string) error {
 	latest, err := infos.getLatestMessageID(client, task.ID)
 	if err != nil {
@@ -463,6 +496,7 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 		account     string
 		cache       *mediaResolveCache
 		task        DownloadChannel
+		batch       *downloadBatchState
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -471,10 +505,12 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 	jobs := make(chan downloadJob, bs)
 	const refillThreshold int32 = 30
 	var queuedJobs atomic.Int32
+	var activeJobs atomic.Int32
 	var exhausted atomic.Bool
 	var closeJobsOnce sync.Once
 	var producerWG sync.WaitGroup
 	var workerWG sync.WaitGroup
+	refreshCh := make(chan *downloadBatchState, workerCount+1)
 
 	// 拉取状态：search/history 用 offset 翻页；ids 用连续游标兜底
 	idsCursor := start
@@ -496,10 +532,77 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 		})
 	}
 
+	canClose := func() bool {
+		return queuedJobs.Load() == 0 && activeJobs.Load() == 0 && len(refreshCh) == 0
+	}
+
 	markExhausted := func() {
 		exhausted.Store(true)
-		if queuedJobs.Load() == 0 {
+		if canClose() {
 			closeJobs()
+		}
+	}
+
+	enqueueBatchMessages := func(ms []telegram.NewMessage, minMsgID int32) (int, error) {
+		sort.Slice(ms, func(i, j int) bool { return ms[i].ID < ms[j].ID })
+		batch := &downloadBatchState{}
+		messageCache := newMediaResolveCache(ms)
+		enqueued := 0
+		for _, msg := range ms {
+			if msg.ID < start || msg.ID > latest {
+				continue
+			}
+			if minMsgID > 0 && msg.ID < minMsgID {
+				continue
+			}
+			if _, seen := seenMsgIDs[msg.ID]; seen {
+				continue
+			}
+			if msg.File == nil || !msg.IsMedia() {
+				continue
+			}
+
+			msgType, ok := detectMessageType(msg)
+			if !ok {
+				continue
+			}
+			if !allowAll {
+				if _, exists := typeFilter[msgType]; !exists {
+					continue
+				}
+			}
+			if infos.shouldSkipByFileSize(task, msg) {
+				continue
+			}
+
+			seenMsgIDs[msg.ID] = struct{}{}
+			fileAccount, fileClient := infos.selectFileDownloadClient(task, accountName, client, availableAccounts, &rrIdx)
+			batch.pending.Add(1)
+			wgFiles.Add(1)
+			queuedJobs.Add(1)
+
+			job := downloadJob{msg: msg, client: fileClient, fetchClient: client, account: fileAccount, cache: messageCache, task: task, batch: batch}
+			select {
+			case <-ctx.Done():
+				queuedJobs.Add(-1)
+				batch.pending.Done()
+				wgFiles.Done()
+				return enqueued, ctx.Err()
+			case jobs <- job:
+				batch.msgIDs = append(batch.msgIDs, msg.ID)
+				enqueued++
+			}
+		}
+		return enqueued, nil
+	}
+
+	requestRefresh := func(batch *downloadBatchState, msgID int32) {
+		if batch == nil || !batch.markFailed(msgID) {
+			return
+		}
+		select {
+		case refreshCh <- batch:
+		case <-ctx.Done():
 		}
 	}
 
@@ -647,48 +750,9 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 				continue
 			}
 
-			messageCache := newMediaResolveCache(ms)
-			sort.Slice(ms, func(i, j int) bool { return ms[i].ID < ms[j].ID })
-
-			enqueued := 0
-			for _, msg := range ms {
-				if msg.ID < start || msg.ID > latest {
-					continue
-				}
-				if _, seen := seenMsgIDs[msg.ID]; seen {
-					continue
-				}
-				if msg.File == nil || !msg.IsMedia() {
-					continue
-				}
-
-				msgType, ok := detectMessageType(msg)
-				if !ok {
-					continue
-				}
-				if !allowAll {
-					if _, exists := typeFilter[msgType]; !exists {
-						continue
-					}
-				}
-				if infos.shouldSkipByFileSize(task, msg) {
-					continue
-				}
-
-				seenMsgIDs[msg.ID] = struct{}{}
-				fileAccount, fileClient := infos.selectFileDownloadClient(task, accountName, client, availableAccounts, &rrIdx)
-				wgFiles.Add(1)
-				queuedJobs.Add(1)
-
-				job := downloadJob{msg: msg, client: fileClient, fetchClient: client, account: fileAccount, cache: messageCache, task: task}
-				select {
-				case <-ctx.Done():
-					queuedJobs.Add(-1)
-					wgFiles.Done()
-					return ctx.Err()
-				case jobs <- job:
-					enqueued++
-				}
+			enqueued, enqueueErr := enqueueBatchMessages(ms, 0)
+			if enqueueErr != nil {
+				return enqueueErr
 			}
 
 			log.Printf("拉取分页完成: cid: %d page: %s raw: %d enqueued: %d queued: %d", task.ID, pageDesc, rawCount, enqueued, queuedJobs.Load())
@@ -699,7 +763,7 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 					if enqueued > 0 {
 						if !advanceSearchFilter() {
 							exhausted.Store(true)
-							if queuedJobs.Load() == 0 {
+							if canClose() {
 								closeJobs()
 							}
 						}
@@ -713,7 +777,7 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 				}
 				if enqueued > 0 {
 					exhausted.Store(true)
-					if queuedJobs.Load() == 0 {
+					if canClose() {
 						closeJobs()
 					}
 					return nil
@@ -729,22 +793,97 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 		}
 	}
 
+	refreshBatch := func(batch *downloadBatchState) {
+		if batch == nil {
+			return
+		}
+		batchDrained := make(chan struct{})
+		go func() {
+			batch.pending.Wait()
+			close(batchDrained)
+		}()
+		select {
+		case <-ctx.Done():
+			return
+		case <-batchDrained:
+		}
+
+		batch.mu.Lock()
+		fromID := batch.failedFrom
+		batch.mu.Unlock()
+		ids := make([]int32, 0, len(batch.msgIDs))
+		for _, msgID := range batch.msgIDs {
+			if msgID >= fromID {
+				ids = append(ids, msgID)
+			}
+		}
+		if len(ids) == 0 {
+			return
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		log.Printf("文件引用失效，重新拉取当前批次剩余消息: cid: %d from: %d to: %d count: %d", task.ID, ids[0], ids[len(ids)-1], len(ids))
+
+		var (
+			ms       []telegram.NewMessage
+			fetchErr error
+		)
+		for attempt := 1; attempt <= 3; attempt++ {
+			ms, fetchErr = client.GetMessages(task.ID, &telegram.SearchOption{IDs: ids})
+			if fetchErr == nil {
+				break
+			}
+			if attempt < 3 {
+				debugf("重新拉取失效批次失败，准备重试: cid: %d from: %d to: %d attempt: %d/3 err: %v", task.ID, ids[0], ids[len(ids)-1], attempt, fetchErr)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Duration(attempt) * 2 * time.Second):
+				}
+			}
+		}
+		if fetchErr != nil {
+			errorf("重新拉取失效批次失败: cid: %d from: %d to: %d err: %v", task.ID, ids[0], ids[len(ids)-1], fetchErr)
+			return
+		}
+		for _, msgID := range ids {
+			delete(seenMsgIDs, msgID)
+		}
+		enqueued, enqueueErr := enqueueBatchMessages(ms, fromID)
+		if enqueueErr != nil {
+			if ctx.Err() == nil {
+				errorf("失效批次重新入队失败: cid: %d from: %d to: %d err: %v", task.ID, ids[0], ids[len(ids)-1], enqueueErr)
+			}
+			return
+		}
+		log.Printf("失效批次已重新入队: cid: %d from: %d to: %d enqueued: %d queued: %d", task.ID, ids[0], ids[len(ids)-1], enqueued, queuedJobs.Load())
+	}
+
 	producerWG.Add(1)
 	go func() {
 		defer producerWG.Done()
 
 		for {
-			if batchDelaySec > 0 {
-				debugf("下载队列生产者休眠: cid: %d queued: %d sleep: %ds", task.ID, queuedJobs.Load(), batchDelaySec)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Duration(batchDelaySec) * time.Second):
-				}
+			select {
+			case batch := <-refreshCh:
+				refreshBatch(batch)
+				continue
+			default:
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			default:
 			}
 
 			if exhausted.Load() {
-				if queuedJobs.Load() == 0 {
+				if canClose() {
+					select {
+					case batch := <-refreshCh:
+						refreshBatch(batch)
+						continue
+					default:
+					}
 					closeJobs()
 					return
 				}
@@ -758,10 +897,16 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 				}
 			}
 
-			select {
-			case <-ctx.Done():
-				return
-			default:
+			if batchDelaySec > 0 {
+				debugf("下载队列生产者休眠: cid: %d queued: %d active: %d sleep: %ds", task.ID, queuedJobs.Load(), activeJobs.Load(), batchDelaySec)
+				select {
+				case <-ctx.Done():
+					return
+				case batch := <-refreshCh:
+					refreshBatch(batch)
+					continue
+				case <-time.After(time.Duration(batchDelaySec) * time.Second):
+				}
 			}
 		}
 	}()
@@ -770,6 +915,13 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 	for i := 0; i < workerCount; i++ {
 		go func() {
 			defer workerWG.Done()
+			finishJob := func(batch *downloadBatchState) {
+				if batch != nil {
+					batch.pending.Done()
+				}
+				activeJobs.Add(-1)
+				wgFiles.Done()
+			}
 			for {
 				select {
 				case <-ctx.Done():
@@ -780,13 +932,17 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 					}
 
 					queuedJobs.Add(-1)
+					activeJobs.Add(1)
+
+					if fromID := job.batch.failedFromID(); fromID > 0 && job.msg.ID >= fromID {
+						debugf("跳过失效批次中的剩余消息: cid: %d mid: %d failedFrom: %d user: %s", task.ID, job.msg.ID, fromID, job.account)
+						finishJob(job.batch)
+						continue
+					}
 
 					if job.client == nil {
 						log.Printf("下载消息失败: cid: %d mid: %d user: %s err: %v", task.ID, job.msg.ID, job.account, fmt.Errorf("未找到可用客户端"))
-						wgFiles.Done()
-						if exhausted.Load() && queuedJobs.Load() == 0 {
-							closeJobs()
-						}
+						finishJob(job.batch)
 						continue
 					}
 					if job.fetchClient != nil && job.client != job.fetchClient && job.msg.ID != 0 {
@@ -803,16 +959,26 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 
 					var jobErr error
 					var result *downloadResult
+					expired := false
 					const maxAttempts = 3
 					for attempt := 1; attempt <= maxAttempts; attempt++ {
 						result, jobErr = infos.downloadMessage(ctx, job.client, job.client, outputRoot, job.msg, job.msg, job.account, &relayIdx, job.cache, job.task)
 						if jobErr == nil {
 							break
 						}
+						if isFileReferenceExpiredError(jobErr) {
+							expired = true
+							break
+						}
 						if attempt < maxAttempts {
 							debugf("下载消息失败，准备重试: cid: %d mid: %d user: %s attempt: %d/%d err: %v", task.ID, job.msg.ID, job.account, attempt, maxAttempts, jobErr)
 							time.Sleep(time.Duration(attempt) * 2 * time.Second)
 						}
+					}
+					if expired && job.batch != nil {
+						log.Printf("文件引用已失效，触发当前批次重新拉取: cid: %d mid: %d user: %s err: %v", task.ID, job.msg.ID, job.account, jobErr)
+						requestRefresh(job.batch, job.msg.ID)
+						jobErr = nil
 					}
 					if jobErr != nil {
 						errorf("下载消息失败: cid: %d mid: %d user: %s err: %v", task.ID, job.msg.ID, job.account, jobErr)
@@ -829,11 +995,7 @@ func (infos *Infos) downloadChannelRange(ctx context.Context, client *telegram.C
 							}
 						}
 					}
-					wgFiles.Done()
-
-					if exhausted.Load() && queuedJobs.Load() == 0 {
-						closeJobs()
-					}
+					finishJob(job.batch)
 				}
 			}
 		}()

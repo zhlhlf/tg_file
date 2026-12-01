@@ -369,13 +369,9 @@ func (infos *Infos) downloadMessageViaRelay(ctx context.Context, userClient *tel
 	}
 	relaySent, sendErr := sendMedia(refreshedMsg)
 	if sendErr != nil && telegram.MatchError(sendErr, "FILE_REFERENCE") {
-		log.Printf("发送媒体时文件引用已过期，刷新源消息后重试: cid=%d mid=%d user=%s bot=%s err=%v", sourceMsg.ChatID(), sourceMsg.ID, userAccount, relayLabel, sendErr)
-		refreshedMsg, err = refreshSource()
-		if err != nil {
-			return nil, fmt.Errorf("文件引用过期后刷新源消息失败: cid=%d mid=%d user=%s sendErr=%v: %w", sourceMsg.ChatID(), sourceMsg.ID, userAccount, sendErr, err)
-		}
-		relaySent, sendErr = sendMedia(refreshedMsg)
+		return nil, markFileReferenceExpired(fmt.Errorf("发送媒体时文件引用失效: cid=%d mid=%d user=%s bot=%s: %w", sourceMsg.ChatID(), sourceMsg.ID, userAccount, relayLabel, sendErr))
 	}
+
 	if sendErr != nil {
 		return nil, fmt.Errorf("发送媒体到 Bot 私聊失败: bot=%s target=%v err=%w", relayLabel, forwardTarget, sendErr)
 	}
