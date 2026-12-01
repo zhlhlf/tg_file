@@ -945,18 +945,26 @@ func (infos *Infos) shouldSkipByFileName(fileName, skipPath string, task Downloa
 // 复用“已存在”检测：同时检查本地文件与远端 rclone 是否存在。
 // 返回值: localExists, remoteExists, remoteMatchMode, err(仅 rclone 检查错误)
 func (infos *Infos) shouldSkipByFileSize(task DownloadChannel, msg telegram.NewMessage) bool {
-	if infos == nil || infos.Conf == nil || msg.File == nil {
+	if infos == nil || infos.Conf == nil || msg.File == nil || msg.File.Size <= 0 {
 		return false
+	}
+	minSize := infos.Conf.Download.MinSize
+	if task.MinSize > 0 {
+		minSize = task.MinSize
 	}
 	maxSize := infos.Conf.Download.MaxSize
 	if task.MaxSize > 0 {
 		maxSize = task.MaxSize
 	}
-	if maxSize <= 0 || msg.File.Size <= 0 || msg.File.Size <= maxSize {
-		return false
+	if minSize > 0 && msg.File.Size < minSize {
+		log.Printf("命中文件最小大小过滤规则 跳过: cid: %d mid: %d size: %s minSize: %s", task.ID, msg.ID, formatByteSize(msg.File.Size), formatByteSize(minSize))
+		return true
 	}
-	log.Printf("命中文件大小过滤规则 跳过: cid: %d mid: %d size: %s maxSize: %s", task.ID, msg.ID, formatByteSize(msg.File.Size), formatByteSize(maxSize))
-	return true
+	if maxSize > 0 && msg.File.Size > maxSize {
+		log.Printf("命中文件大小过滤规则 跳过: cid: %d mid: %d size: %s maxSize: %s", task.ID, msg.ID, formatByteSize(msg.File.Size), formatByteSize(maxSize))
+		return true
+	}
+	return false
 }
 
 func formatByteSize(size int64) string {

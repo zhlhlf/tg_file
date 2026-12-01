@@ -48,6 +48,7 @@ type Download struct {
 	GlobalTypes         []string          `yaml:"globalTypes,omitempty"`
 	SkipNameContains    []string          `yaml:"skipNameContains,omitempty"`    // 最终文件名包含任一字符串时跳过下载
 	RequireNameContains []string          `yaml:"requireNameContains,omitempty"` // 最终文件名必须包含任一字符串才下载
+	MinSize             int64             `yaml:"minSize,omitempty"`             // 全局文件大小下限, 0 表示不限制
 	MaxSize             int64             `yaml:"maxSize,omitempty"`             // 全局文件大小上限, 0 表示不限制
 	Channels            []DownloadChannel `yaml:"channels,omitempty"`
 	Concurrent          int               `yaml:"concurrent,omitempty"`   // 同时并发下载的频道数量限制, 0 表示不限制
@@ -67,6 +68,7 @@ type downloadRaw struct {
 	GlobalTypes         []string          `yaml:"globalTypes,omitempty"`
 	SkipNameContains    []string          `yaml:"skipNameContains,omitempty"`
 	RequireNameContains []string          `yaml:"requireNameContains,omitempty"`
+	MinSize             any               `yaml:"minSize,omitempty"`
 	MaxSize             any               `yaml:"maxSize,omitempty"`
 	Channels            []DownloadChannel `yaml:"channels,omitempty"`
 	Concurrent          int               `yaml:"concurrent,omitempty"`
@@ -84,9 +86,29 @@ func (conf *Download) UnmarshalYAML(value *yaml.Node) error {
 	if err := value.Decode(&raw); err != nil {
 		return err
 	}
+	minSize, err := parseSizeField(raw.MinSize, "download.minSize")
+	if err != nil {
+		return err
+	}
 	maxSize, err := parseSizeField(raw.MaxSize, "download.maxSize")
 	if err != nil {
 		return err
+	}
+	if minSize > 0 && maxSize > 0 && minSize > maxSize {
+		return fmt.Errorf("download.minSize 不能大于 download.maxSize")
+	}
+	for idx, ch := range raw.Channels {
+		effectiveMin := minSize
+		if ch.MinSize > 0 {
+			effectiveMin = ch.MinSize
+		}
+		effectiveMax := maxSize
+		if ch.MaxSize > 0 {
+			effectiveMax = ch.MaxSize
+		}
+		if effectiveMin > 0 && effectiveMax > 0 && effectiveMin > effectiveMax {
+			return fmt.Errorf("download.channels[%d] 最小文件大小不能大于最大文件大小", idx)
+		}
 	}
 	*conf = Download{
 		Enabled:             raw.Enabled,
@@ -95,6 +117,7 @@ func (conf *Download) UnmarshalYAML(value *yaml.Node) error {
 		GlobalTypes:         raw.GlobalTypes,
 		SkipNameContains:    raw.SkipNameContains,
 		RequireNameContains: raw.RequireNameContains,
+		MinSize:             minSize,
 		MaxSize:             maxSize,
 		Channels:            raw.Channels,
 		Concurrent:          raw.Concurrent,
@@ -155,6 +178,7 @@ type DownloadChannel struct {
 	Dir                 string   `yaml:"dir,omitempty"`
 	Types               []string `yaml:"types,omitempty"`
 	RequireNameContains []string `yaml:"requireNameContains,omitempty"`
+	MinSize             int64    `yaml:"minSize,omitempty"`
 	MaxSize             int64    `yaml:"maxSize,omitempty"`
 	ForceJoin           bool     `yaml:"forceJoin,omitempty"`
 }
@@ -308,6 +332,7 @@ type downloadChannelRaw struct {
 	Dir                 string   `yaml:"dir,omitempty"`
 	Types               []string `yaml:"types,omitempty"`
 	RequireNameContains []string `yaml:"requireNameContains,omitempty"`
+	MinSize             any      `yaml:"minSize,omitempty"`
 	MaxSize             any      `yaml:"maxSize,omitempty"`
 	ForceJoin           bool     `yaml:"forceJoin,omitempty"`
 }
@@ -326,9 +351,16 @@ func (ch *DownloadChannel) UnmarshalYAML(value *yaml.Node) error {
 	if err != nil {
 		return err
 	}
+	minSize, err := parseSizeField(raw.MinSize, "download.channels.minSize")
+	if err != nil {
+		return err
+	}
 	maxSize, err := parseSizeField(raw.MaxSize, "download.channels.maxSize")
 	if err != nil {
 		return err
+	}
+	if minSize > 0 && maxSize > 0 && minSize > maxSize {
+		return fmt.Errorf("download.channels.minSize 不能大于 download.channels.maxSize")
 	}
 
 	ch.ID = id
@@ -338,6 +370,7 @@ func (ch *DownloadChannel) UnmarshalYAML(value *yaml.Node) error {
 	ch.Dir = strings.TrimSpace(raw.Dir)
 	ch.Types = raw.Types
 	ch.RequireNameContains = raw.RequireNameContains
+	ch.MinSize = minSize
 	ch.MaxSize = maxSize
 	ch.ForceJoin = raw.ForceJoin
 	return nil

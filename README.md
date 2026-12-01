@@ -185,7 +185,8 @@ download:
     - "广告"
   requireNameContains:
     - "关键词"
-  maxSize: 0
+  minSize: 10MB
+  maxSize: 2GB
   concurrent: 2
   fileWorkers: 4
   batchSize: 100
@@ -197,6 +198,7 @@ download:
       dir: "custom-folder"
       requireNameContains:
         - "关键词A"
+      minSize: 100MB
       maxSize: 1GB
       types:
         - video
@@ -205,6 +207,7 @@ download:
       user: user1
       requireNameContains:
         - "关键词B"
+      minSize: 50MB
       maxSize: 500MB
       types:
         - video
@@ -221,6 +224,7 @@ download:
 - `download.globalTypes`：全局媒体类型过滤
 - `download.skipNameContains`：文件名包含指定关键词时跳过下载
 - `download.requireNameContains`：不为空时，文件名必须包含任一关键词才下载
+- `download.minSize`：全局文件大小下限，`0` 或不配置表示不限制；支持纯字节数或 `KB` / `MB` / `GB` / `TB`
 - `download.maxSize`：全局文件大小上限，`0` 或不配置表示不限制；支持纯字节数或 `KB` / `MB` / `GB` / `TB`
 - `download.concurrent`：同时执行的文件下载任务数，默认 `3`
 - `download.fileWorkers`：单个文件内部下载线程数；小于等于 0 时使用 `workers`
@@ -238,6 +242,7 @@ download:
 - `user`：指定使用某个 UserBot；为空时自动选择
 - `types`：该频道自己的媒体类型过滤，会覆盖 `globalTypes`
 - `requireNameContains`：该频道自己的文件名必含过滤；不为空时覆盖 `download.requireNameContains`
+- `minSize`：该频道文件大小下限；大于 `0` 时覆盖 `download.minSize`
 - `maxSize`：该频道文件大小上限；大于 `0` 时覆盖 `download.maxSize`
 - `forceJoin`：该频道是否允许自动加入
 
