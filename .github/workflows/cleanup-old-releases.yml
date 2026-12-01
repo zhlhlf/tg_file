@@ -1,0 +1,48 @@
+name: cleanup-old-releases
+
+on:
+  push:
+    branches:
+      - cleanup-old-releases
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Delete old releases and tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          keep_tags="2a102179 4ea7004b"
+          echo "Releases before:"
+          gh release list --limit 200
+
+          gh release list --limit 200 --json tagName -q '.[].tagName' | while read -r tag; do
+            [ -z "$tag" ] && continue
+            case " $keep_tags " in
+              *" $tag "*) echo "keep release $tag"; continue ;;
+            esac
+            echo "delete release $tag"
+            gh release delete "$tag" --yes --cleanup-tag || true
+          done
+
+          git ls-remote --tags origin | sed 's#.*refs/tags/##' | grep -v '\^{}' | while read -r tag; do
+            [ -z "$tag" ] && continue
+            case " $keep_tags " in
+              *" $tag "*) echo "keep tag $tag"; continue ;;
+            esac
+            echo "delete tag $tag"
+            git push origin ":refs/tags/$tag" || true
+          done
+
+          echo "Releases after:"
+          gh release list --limit 200
+          echo "Tags after:"
+          git ls-remote --tags origin
