@@ -12,7 +12,7 @@ TGFileBot 是一个基于 Go 的 Telegram 频道媒体自动下载工具。它�
 - 支持按媒体类型过滤：`video`、`photo`、`document`、`all`
 - 支持 `fetchMode`：`auto`/`search`/`history`/`ids`，默认按类型用 search 发现媒体，避免连续 ID 空扫
 - 支持按文件名关键词跳过下载
-- 支持下载停滞检测，临时文件 20 秒无变化会取消并交由上层重试
+- 支持下载停滞检测，临时文件在 `download.timeout` 秒内无变化会取消并交由上层重试（默认 60 秒）
 - 支持下载完成后的文件大小校验
 - 支持按频道名和年月自动整理下载目录
 - 支持 rclone 检查远端文件是否已存在，并在下载后 `move` 或 `copy` 到远端
@@ -191,6 +191,7 @@ download:
   fileWorkers: 4
   batchSize: 100
   batchDelay: 5
+  timeout: 60
   forceJoin: true
   channels:
     - join: "https://t.me/channelname"
@@ -230,6 +231,7 @@ download:
 - `download.fileWorkers`：单个文件内部下载线程数；小于等于 0 时使用 `workers`
 - `download.batchSize`：每次批量拉取消息数量，默认 `100`；不设上限，按配置值作为 Limit/ID 窗口使用
 - `download.batchDelay`：下载队列生产者每轮循环的等待时间，单位秒；小于等于 `0` 时默认 `4`
+- `download.timeout`：下载无进度超时时间，单位秒；文件大小在该时间内没有变化会判定超时，默认 `60`
 - `download.forceJoin`：账号无法访问频道时是否尝试自动加入
 - `download.channels`：需要下载的频道列表
 

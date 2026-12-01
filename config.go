@@ -6,6 +6,7 @@ import (
 	"os"  // 用于文件操作
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -55,6 +56,7 @@ type Download struct {
 	FileWorkers         int               `yaml:"fileWorkers,omitempty"`  // 每个文件内部的并发分片数, 0 表示使用全局 workers
 	BatchSize           int               `yaml:"batchSize,omitempty"`    // 每次批量获取消息的大小，默认 100
 	BatchDelay          int               `yaml:"batchDelay,omitempty"`   // 下载队列生产者循环等待时间(秒), 默认 4
+	Timeout             int               `yaml:"timeout,omitempty"`      // 下载无进度超时(秒), 默认 60
 	FetchMode           string            `yaml:"fetchMode,omitempty"`    // 消息发现方式: auto|search|history|ids，默认 auto
 	ScanInterval        int               `yaml:"scanInterval,omitempty"` // 定时扫描间隔(秒), 0 表示不配置（代码默认 300s）
 	ForceJoin           bool              `yaml:"forceJoin,omitempty"`    // 当账号未加入频道时尝试自动加入 (全局开关)
@@ -75,6 +77,7 @@ type downloadRaw struct {
 	FileWorkers         int               `yaml:"fileWorkers,omitempty"`
 	BatchSize           int               `yaml:"batchSize,omitempty"`
 	BatchDelay          int               `yaml:"batchDelay,omitempty"`
+	Timeout             int               `yaml:"timeout,omitempty"`
 	FetchMode           string            `yaml:"fetchMode,omitempty"`
 	ScanInterval        int               `yaml:"scanInterval,omitempty"`
 	ForceJoin           bool              `yaml:"forceJoin,omitempty"`
@@ -124,12 +127,23 @@ func (conf *Download) UnmarshalYAML(value *yaml.Node) error {
 		FileWorkers:         raw.FileWorkers,
 		BatchSize:           raw.BatchSize,
 		BatchDelay:          raw.BatchDelay,
+		Timeout:             raw.Timeout,
 		FetchMode:           strings.TrimSpace(raw.FetchMode),
 		ScanInterval:        raw.ScanInterval,
 		ForceJoin:           raw.ForceJoin,
 		Rclone:              raw.Rclone,
 	}
 	return nil
+}
+
+const defaultDownloadTimeout = 60 * time.Second
+
+// DownloadStallTimeout 返回下载过程中文件大小长时间没有变化时的超时时间。
+func (conf *Conf) DownloadStallTimeout() time.Duration {
+	if conf == nil || conf.Download.Timeout <= 0 {
+		return defaultDownloadTimeout
+	}
+	return time.Duration(conf.Download.Timeout) * time.Second
 }
 
 type Rclone struct {

@@ -92,6 +92,8 @@ func (infos *Infos) downloadMessageToFile(ctx context.Context, sourceClient *tel
 
 	fileCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	stallTimeout := infos.Conf.DownloadStallTimeout()
+	stallSeconds := int(stallTimeout / time.Second)
 
 	workers := infos.Conf.Download.FileWorkers
 	if workers <= 0 {
@@ -160,11 +162,11 @@ func (infos *Infos) downloadMessageToFile(ctx context.Context, sourceClient *tel
 					lastSizeChangeUnix.Store(time.Now().UnixNano())
 				}
 				lastAt := time.Unix(0, lastSizeChangeUnix.Load())
-				if time.Since(lastAt) < 20*time.Second {
+				if time.Since(lastAt) < stallTimeout {
 					continue
 				}
 				if noSizeChangeAbort.CompareAndSwap(false, true) {
-					warnf("下载停滞，20秒内文件大小无变化，取消本次下载: bot: %s cap: %q size: %d sourceCid: %d sourceMid: %d downloadCid: %d downloadMid: %d", botLabel, botCaption, currentSize, sourceCid, sourceMid, downloadCid, downloadMid)
+					warnf("下载停滞，%d秒内文件大小无变化，取消本次下载: bot: %s cap: %q size: %d sourceCid: %d sourceMid: %d downloadCid: %d downloadMid: %d", stallSeconds, botLabel, botCaption, currentSize, sourceCid, sourceMid, downloadCid, downloadMid)
 					cancel()
 				}
 				return
@@ -196,7 +198,7 @@ func (infos *Infos) downloadMessageToFile(ctx context.Context, sourceClient *tel
 	close(watchdogDone)
 	if err != nil {
 		if noSizeChangeAbort.Load() {
-			return nil, fmt.Errorf("下载停滞: 20秒内文件大小无变化，交由上层重试: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d", sourceCid, sourceMid, downloadCid, downloadMid)
+			return nil, fmt.Errorf("下载停滞: %d秒内文件大小无变化，交由上层重试: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d", stallSeconds, sourceCid, sourceMid, downloadCid, downloadMid)
 		}
 		return nil, fmt.Errorf("下载失败: sourceCid=%d sourceMid=%d downloadCid=%d downloadMid=%d: %w", sourceCid, sourceMid, downloadCid, downloadMid, err)
 	}

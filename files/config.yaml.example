@@ -46,6 +46,8 @@ download:
   batchSize: 100
   # 下载队列生产者每轮循环的等待时间(秒)，默认 4
   batchDelay: 5
+  # 下载无进度超时(秒), 文件大小在该时间内没有变化会判定超时, 默认 60
+  # timeout: 60
   rclone:
     enabled: false
     # configFile: C:/Users/Administrator/.config/rclone/rclone.conf
