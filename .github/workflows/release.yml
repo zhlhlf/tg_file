@@ -3,6 +3,12 @@ name: manual-release
 on:
   push:
   workflow_dispatch:
+    inputs:
+      pre:
+        description: "发布为预发布版本 (pre-release)"
+        required: false
+        type: boolean
+        default: false
 
 
 permissions:
@@ -73,15 +79,26 @@ jobs:
       with:
         path: release-assets
 
-    - name: Get short SHA
-      id: short_sha
-      run: echo "sha=${GITHUB_SHA:0:8}" >> $GITHUB_OUTPUT
+    - name: Resolve release metadata
+      id: release
+      shell: bash
+      env:
+        PRE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.pre }}
+      run: |
+        tag="${GITHUB_SHA:0:8}"
+        if [[ "${PRE_RELEASE}" == "true" ]]; then
+          tag="${tag}-pre"
+        fi
+        echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+        echo "prerelease=${PRE_RELEASE}" >> "$GITHUB_OUTPUT"
 
     - name: Create Release
       uses: softprops/action-gh-release@v2
       with:
-        tag_name: ${{ steps.short_sha.outputs.sha }}
-        name: ${{ steps.short_sha.outputs.sha }}
+        tag_name: ${{ steps.release.outputs.tag }}
+        name: ${{ steps.release.outputs.tag }}
+        prerelease: ${{ steps.release.outputs.prerelease == 'true' }}
+        make_latest: ${{ steps.release.outputs.prerelease != 'true' }}
         files: |
           release-assets/**/tgfilebot-linux-amd64
           release-assets/**/tgfilebot-linux-arm64
