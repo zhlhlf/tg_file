@@ -65,6 +65,7 @@ type Infos struct {
 	RelayBotLabels  []string                       // 与 RelayBotClients 对应的显示名称
 	RelayBotIDs     []int64                        // 与 RelayBotClients 对应的 Bot 用户 ID
 	RelayBotTargets []string                       // 与 RelayBotClients 对应的可解析目标（优先 @username）
+	RelayPeerCache  sync.Map                       // UserBot + BotID -> 已解析的私聊 InputPeer，避免重复 ContactsResolveUsername
 	RelayForwardSem chan struct{}                  // UserBot -> Bot 转发限流，最多允许 2 个并发进入
 	UserClient      *telegram.Client               // 全局 UserBot 客户端实例（用于读取私有内容和流式传输）
 	UserClients     map[string]*telegram.Client    // 多 UserBot 客户端实例

@@ -8,11 +8,23 @@ import (
 	"log"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/amarnathcjd/gogram/telegram"
 )
+
+type relayPeerCacheKey struct {
+	client *telegram.Client
+	botID  int64
+}
+
+type relayPeerCacheEntry struct {
+	once sync.Once
+	peer telegram.InputPeer
+	err  error
+}
 
 func (infos *Infos) prepareRelayBots() error {
 	infos.RelayBotClients = nil
@@ -313,6 +325,28 @@ func (infos *Infos) refreshMessageMedia(client *telegram.Client, msg telegram.Ne
 	return refreshed, nil
 }
 
+func (infos *Infos) resolveRelayPeer(userClient *telegram.Client, userAccount, relayLabel string, relayBotID int64, relayTarget string) (telegram.InputPeer, error) {
+	if userClient == nil {
+		return nil, fmt.Errorf("解析 Bot 私聊目标失败: user bot 为空")
+	}
+	key := relayPeerCacheKey{client: userClient, botID: relayBotID}
+	cacheEntry, _ := infos.RelayPeerCache.LoadOrStore(key, &relayPeerCacheEntry{})
+	entry := cacheEntry.(*relayPeerCacheEntry)
+	entry.once.Do(func() {
+		debugf("解析并缓存 Bot 私聊目标: user: %s bot: %s target: %s", userAccount, relayLabel, relayTarget)
+		entry.peer, entry.err = userClient.ResolvePeer(relayTarget)
+		if entry.err != nil {
+			errorf("解析 Bot 私聊目标失败并缓存错误: user: %s bot: %s target: %s err: %v", userAccount, relayLabel, relayTarget, entry.err)
+			return
+		}
+		debugf("Bot 私聊目标已缓存: user: %s bot: %s target: %s", userAccount, relayLabel, relayTarget)
+	})
+	if entry.err != nil {
+		return nil, entry.err
+	}
+	return entry.peer, nil
+}
+
 func (infos *Infos) downloadMessageViaRelay(ctx context.Context, userClient *telegram.Client, outputRoot string, sourceMsg telegram.NewMessage, userAccount string, counter *uint64, cache *mediaResolveCache, task DownloadChannel) (*downloadResult, error) {
 	relayBot, relayLabel, relayBotID, relayTarget, err := infos.pickRelayBot(counter)
 	if err != nil {
@@ -350,7 +384,7 @@ func (infos *Infos) downloadMessageViaRelay(ctx context.Context, userClient *tel
 
 	forwardTarget := any(relayBotID)
 	if relayTarget != "" {
-		resolvedPeer, resolveErr := userClient.ResolvePeer(relayTarget)
+		resolvedPeer, resolveErr := infos.resolveRelayPeer(userClient, userAccount, relayLabel, relayBotID, relayTarget)
 		if resolveErr != nil {
 			return nil, fmt.Errorf("解析 Bot 私聊目标失败: bot=%s target=%s err=%w", relayLabel, relayTarget, resolveErr)
 		}
