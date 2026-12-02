@@ -45,6 +45,13 @@ func (infos *Infos) getLatestMessageID(client *telegram.Client, cid int64) (int3
 	return ms[0].ID, nil
 }
 
+func formatProgressMB(bytes int64) string {
+	if bytes < 0 {
+		bytes = 0
+	}
+	return fmt.Sprintf("%.2fM", float64(bytes)/(1024*1024))
+}
+
 func (infos *Infos) downloadMessage(ctx context.Context, sourceClient *telegram.Client, downloadClient *telegram.Client, outputRoot string, sourceMsg telegram.NewMessage, downloadMsg telegram.NewMessage, accountName string, relayCounter *uint64, cache *mediaResolveCache, task DownloadChannel) (*downloadResult, error) {
 	if len(infos.RelayBotClients) > 0 && relayCounter != nil {
 		return infos.downloadMessageViaRelay(ctx, sourceClient, outputRoot, sourceMsg, accountName, relayCounter, cache, task)
@@ -154,7 +161,9 @@ func (infos *Infos) downloadMessageToFile(ctx context.Context, sourceClient *tel
 			return
 		}
 		lastProgressAt = now
-		debugf("下载进度: bot: %s cap: %q progress: %.2f%% speed: %s eta: %s", botLabel, botCaption, info.Percentage, speedText, info.ETAString())
+		downloadedText := formatProgressMB(info.Current)
+		totalText := formatProgressMB(info.TotalSize)
+		debugf("下载进度: bot: %s cap: %q progress: %.2f%% x/all: %s/%s speed: %s eta: %s", botLabel, botCaption, info.Percentage, downloadedText, totalText, speedText, info.ETAString())
 	}
 	watchdogDone := make(chan struct{})
 	go func() {
